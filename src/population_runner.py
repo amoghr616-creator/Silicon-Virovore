@@ -23,7 +23,7 @@ from __future__ import annotations
 import logging
 import math
 from collections import defaultdict
-from typing import Any
+from typing import Any, Callable, Mapping, Sequence
 
 from c.bridge import (
     generate_c_population,
@@ -32,6 +32,7 @@ from c.bridge import (
 )
 
 from src.ale_policy import resolve_mutation_policy, mutation_positions
+from src.mutation_specific_ale import MutationAssessmentEvidence, MutationSpecificALEPolicy
 from src.config import (
     ARISE_ENABLED,
     DIVERSITY_REFILL_ATTEMPTS,
@@ -49,6 +50,16 @@ from src.mutation_credit import (
     MutationCreditARISE,
     generate_position_weighted_population,
     mutation_event_budget,
+)
+from src.mutation_context import (
+    MutationContextLedger,
+    attach_context,
+    context_for_candidate,
+)
+from src.p4_live_m2m3_adapter import (
+    LiveAssessmentLedger,
+    LiveM2M3Adapter,
+    attach_assessment,
 )
 
 logger = logging.getLogger(__name__)
@@ -214,6 +225,16 @@ def generate_candidates(
     random_seed: int | None = None,
     operator_controller: EpistasisEntropyController | None = None,
     initial_sequences: list[str] | None = None,
+    enable_mutation_context: bool = False,
+    parent_candidate_id: str | None = None,
+    mutation_context_ledger: MutationContextLedger | None = None,
+    live_m2m3_adapter: LiveM2M3Adapter | None = None,
+    live_assessment_ledger: LiveAssessmentLedger | None = None,
+    mutation_specific_ale_policy: bool = False,
+    mutation_specific_proposal_assessments: Sequence[MutationAssessmentEvidence | Mapping[str, Any]] | None = None,
+    mutation_specific_assessment_provider: Callable[..., Sequence[MutationAssessmentEvidence | Mapping[str, Any]]] | None = None,
+    mutation_specific_ale_policy_engine: MutationSpecificALEPolicy | None = None,
+    live_structural_evidence_provider: Callable[..., Mapping[str, Any] | None] | None = None,
 ) -> list[Candidate]:
     """
     Generate and evaluate a population of candidate peptides.
@@ -274,6 +295,86 @@ def generate_candidates(
 
     mode = mutation_guidance_mode
 
+    mutation_specific_active = bool(mutation_specific_ale_policy and initial_sequences is None)
+    if mutation_specific_active and not parent_candidate_id:
+        raise ValueError(
+            "mutation_specific_ale_policy requires an explicit parent_candidate_id; "
+            "proposal assessments must be bound to a known parent lineage"
+        )
+    if mutation_specific_active and mutation_event_budget(len(seed_sequence), mutation_rate) != 1:
+        raise ValueError(
+            "mutation_specific_ale_policy requires exactly one mutation event per candidate; "
+            "the frozen single-substitution M2/M3 models do not support additive multi-mutation guidance"
+        )
+    context_enabled = (
+        enable_mutation_context
+        or live_m2m3_adapter is not None
+        or mutation_specific_active
+    )
+    mutation_specific_policy_engine = (
+        (mutation_specific_ale_policy_engine or MutationSpecificALEPolicy())
+        if mutation_specific_active else None
+    )
+    mutation_specific_assessment_records = list(mutation_specific_proposal_assessments or ())
+    mutation_specific_provider_error: str | None = None
+    if mutation_specific_policy_engine is not None:
+        if mutation_specific_assessment_provider is not None:
+            try:
+                provided = mutation_specific_assessment_provider(
+                    parent_sequence=seed_sequence,
+                    run_id=run_id or "run",
+                    generation=generation,
+                    parent_candidate_id=parent_candidate_id,
+                )
+                if provided is None:
+                    raise ValueError("ASSESSMENT_PROVIDER_RETURNED_NONE")
+                mutation_specific_assessment_records = list(provided)
+                audit = mutation_specific_policy_engine.load_assessments(
+                    mutation_specific_assessment_records
+                )
+            except Exception as exc:
+                # A failed proposal assessor cannot leak stale records from a
+                # previous generation into this one. Clear and fail closed.
+                mutation_specific_provider_error = f"{type(exc).__name__}:{exc}"
+                audit = mutation_specific_policy_engine.load_assessments(())
+                logger.warning(
+                    "Mutation-specific ALE assessment provider failed; using neutral fallback: %s",
+                    mutation_specific_provider_error,
+                )
+        elif mutation_specific_proposal_assessments is not None:
+            audit = mutation_specific_policy_engine.load_assessments(
+                mutation_specific_assessment_records
+            )
+        else:
+            audit = dict(mutation_specific_policy_engine.audit)
+        mutation_specific_policy_engine.reset_generation()
+        logger.info(
+            "Mutation-specific ALE | verified_proposals=%d | rejected=%d | "
+            "exploration_floor=%.3f | max_weight_ratio=%.3f | provider_error=%s",
+            audit["m3_guided_proposals"],
+            audit["records_rejected"],
+            mutation_specific_policy_engine.config.exploration_floor,
+            mutation_specific_policy_engine.config.max_weight_ratio,
+            mutation_specific_provider_error,
+        )
+    if context_enabled and mutation_context_ledger is None:
+        mutation_context_ledger = MutationContextLedger()
+
+    # The caller supplies this generation's parent ID and exact seed sequence.
+    # Register that pair as a boundary anchor when its earlier context record
+    # is outside this ledger. This is deliberately NOT a declared root: its
+    # ancestry may predate the current run or ledger scope.
+    if (
+        context_enabled
+        and mutation_context_ledger is not None
+        and parent_candidate_id is not None
+        and initial_sequences is None
+    ):
+        mutation_context_ledger.register_parent_anchor(
+            candidate_id=parent_candidate_id,
+            sequence=seed_sequence,
+        )
+
     logger.info(
         "Generating candidates | mode=%s | generation=%d/%d | "
         "population_size=%d | mutation_rate=%.4f | random_seed=%s",
@@ -285,7 +386,37 @@ def generate_candidates(
         random_seed,
     )
 
-    if mode in PAIRWISE_MODES:
+    if mutation_specific_active:
+        operator_name = "mutation_specific_ale"
+        eligible_proposals = (
+            mutation_specific_policy_engine.eligible_proposal_count(
+                seed_sequence,
+                run_id=run_id or "run",
+                generation=generation,
+                parent_candidate_id=parent_candidate_id,
+            )
+            if mutation_specific_policy_engine is not None else 0
+        )
+        policy = {
+            "requested_mode": "mutation_specific_ale",
+            "mode": "mutation_specific_ale",
+            "guided": eligible_proposals > 0,
+            "hotspot_start": None,
+            "hotspot_end": None,
+            "hotspot_discovery_generation": None,
+            "hotspot_probability": 0.0,
+            "hotspot_positions_used": [],
+            "guidance_evidence_status": (
+                "verified_mutation_specific_m3"
+                if eligible_proposals > 0
+                else "no_matching_verified_assessments_uniform_fallback"
+            ),
+            "eligible_proposal_assessment_count": eligible_proposals,
+            "assessment_provider_error": mutation_specific_provider_error,
+        }
+        probabilities = None
+    elif mode in PAIRWISE_MODES:
+        operator_name = f"pairwise:{mode}"
         if operator_controller is None:
             raise ValueError(
                 f"{mode} requires an EpistasisEntropyController"
@@ -351,6 +482,7 @@ def generate_candidates(
         probabilities = None
 
     elif mode in CONTROLLED_MODES:
+        operator_name = f"controlled:{mode}"
         policy = {
             "requested_mode": mode,
             "mode": mode,
@@ -384,6 +516,11 @@ def generate_candidates(
             generation=generation,
             total_generations=total_generations,
         )
+        operator_name = (
+            "native_c_population"
+            if mode == "legacy"
+            else f"ale_policy:{policy['mode']}"
+        )
 
         if mode != "legacy":
             logger.info(
@@ -401,9 +538,31 @@ def generate_candidates(
             # Candidate generation can be retried when duplicate removal is active.
     # Initialize this BEFORE defining and calling generate_batch.
     attempts = 0
+    mutation_specific_decisions_by_sequence: dict[str, dict[str, Any]] = {}
 
     def generate_batch(size: int) -> list[str]:
         nonlocal attempts
+
+        if mutation_specific_active:
+            if mutation_specific_policy_engine is None:
+                raise RuntimeError("MUTATION_SPECIFIC_ALE_POLICY_ENGINE_MISSING")
+            batch_seed = (
+                None
+                if random_seed is None
+                else int(random_seed) + generation * 1_000_003 + attempts
+            )
+            generated, decisions = mutation_specific_policy_engine.generate_population(
+                seed_sequence,
+                pop_size=size,
+                mutation_rate=mutation_rate,
+                run_id=run_id or "run",
+                generation=generation,
+                parent_candidate_id=parent_candidate_id,
+                seed=batch_seed,
+            )
+            for child, decision in zip(generated, decisions):
+                mutation_specific_decisions_by_sequence[child] = decision.to_dict()
+            return generated
 
         if mode in PAIRWISE_MODES:
             if operator_controller is None:
@@ -683,6 +842,147 @@ def generate_candidates(
         if not isinstance(candidate.metadata, dict):
             candidate.metadata = {}
 
+        proposal_decision = mutation_specific_decisions_by_sequence.get(sequence)
+
+        if context_enabled:
+            context = context_for_candidate(
+                run_id=run_id or "run",
+                generation=generation,
+                ordinal=len(candidates) + 1,
+                parent_candidate_id=parent_candidate_id,
+                parent_sequence=seed_sequence,
+                child_sequence=sequence,
+                operator_name=(
+                    "shared_initial_pool"
+                    if initial_sequences is not None
+                    else operator_name
+                ),
+                operator_version="population_runner-v1",
+                lineage_available=initial_sequences is None,
+                candidate_id_override=(
+                    proposal_decision.get("assessment_candidate_id")
+                    if proposal_decision and proposal_decision.get("policy_action") == "M3_GUIDED"
+                    else None
+                ),
+                pipeline_provenance={
+                    "candidate_generation_path": "src.population_runner.generate_candidates",
+                    "mutation_guidance_mode": ("mutation_specific_ale" if mutation_specific_active else mode),
+                    "initial_sequences_supplied": initial_sequences is not None,
+                    "mutation_operations_directly_reported": False,
+                    "mutation_operation_fallback": "equal_length_sequence_difference",
+                },
+            )
+            attach_context(candidate, context)
+            if mutation_context_ledger is not None:
+                mutation_context_ledger.add(context)
+
+            if live_m2m3_adapter is not None:
+                # Structural evidence is supplied by an explicit, candidate-scoped
+                # provider. The generator never manufactures a Stage 1 receipt or
+                # structural descriptors. A provider may return None when there is
+                # no compatible, independently validated structure; in that case
+                # the adapter retains its normal fail-closed abstention behavior.
+                if live_structural_evidence_provider is not None:
+                    evidence = live_structural_evidence_provider(
+                        candidate=candidate,
+                        context=context,
+                        run_id=run_id or "run",
+                        generation=generation,
+                        parent_candidate_id=context.parent_candidate_id,
+                    )
+                    if evidence is not None:
+                        if not isinstance(evidence, Mapping):
+                            raise TypeError(
+                                "live_structural_evidence_provider must return a mapping or None"
+                            )
+                        identity = evidence.get("candidate_identity")
+                        receipt = evidence.get("structural_receipt")
+                        features = evidence.get("structural_features")
+                        if not all(isinstance(value, Mapping) for value in (identity, receipt, features)):
+                            raise ValueError(
+                                "LIVE_STRUCTURAL_EVIDENCE_INCOMPLETE: expected candidate_identity, "
+                                "structural_receipt, and structural_features mappings"
+                            )
+                        identity = dict(identity)
+                        receipt = dict(receipt)
+                        features = dict(features)
+
+                        # Bind the evidence packet to this exact generated lineage.
+                        # These checks are additional to the Stage 1 receipt verifier
+                        # and the adapter's residue/feature identity validation.
+                        expected_lineage = {
+                            "candidate_id": context.candidate_id,
+                            "parent_candidate_id": context.parent_candidate_id,
+                            "parent_sequence_sha256": context.parent_sequence_sha256,
+                            "child_sequence_sha256": context.child_sequence_sha256,
+                            "sequence_position_zero_based": context.sequence_position_zero_based,
+                        }
+                        mismatched_lineage = [
+                            key for key, expected in expected_lineage.items()
+                            if identity.get(key) != expected
+                        ]
+                        if mismatched_lineage:
+                            raise ValueError(
+                                "LIVE_STRUCTURAL_EVIDENCE_LINEAGE_MISMATCH:"
+                                + ",".join(mismatched_lineage)
+                            )
+
+                        target_id = identity.get("target_id")
+                        identity_structure_hash = identity.get(
+                            "source_structure_sha256", identity.get("structure_sha256")
+                        )
+                        receipt_structure_hash = receipt.get("source_structure_sha256")
+                        feature_structure_hash = features.get(
+                            "structure_sha256", features.get("source_structure_sha256")
+                        )
+                        if not isinstance(target_id, str) or not target_id.strip():
+                            raise ValueError("LIVE_STRUCTURAL_EVIDENCE_TARGET_ID_MISSING")
+                        if not identity_structure_hash or not receipt_structure_hash or not feature_structure_hash:
+                            raise ValueError("LIVE_STRUCTURAL_EVIDENCE_STRUCTURE_HASH_MISSING")
+                        normalized_hashes = {
+                            str(identity_structure_hash).lower(),
+                            str(receipt_structure_hash).lower(),
+                            str(feature_structure_hash).lower(),
+                        }
+                        if len(normalized_hashes) != 1:
+                            raise ValueError("LIVE_STRUCTURAL_EVIDENCE_STRUCTURE_HASH_MISMATCH")
+                        if str(features.get("target_id", "")) != target_id:
+                            raise ValueError("LIVE_STRUCTURAL_EVIDENCE_TARGET_ID_MISMATCH")
+                        if str(receipt.get("raw_id", "")) != str(identity.get("raw_id", "")):
+                            raise ValueError("LIVE_STRUCTURAL_EVIDENCE_RECEIPT_RAW_ID_MISMATCH")
+                        if str(receipt.get("pdb_id", "")).upper() != str(identity.get("pdb_id", "")).upper():
+                            raise ValueError("LIVE_STRUCTURAL_EVIDENCE_PDB_ID_MISMATCH")
+
+                        candidate.metadata["live_structural_identity"] = identity
+                        candidate.metadata["structural_validation_receipt"] = receipt
+                        candidate.metadata["structural_features"] = features
+                        candidate.metadata["live_structural_evidence_provenance"] = dict(
+                            evidence.get("provenance", {})
+                        ) if isinstance(evidence.get("provenance", {}), Mapping) else {}
+                        candidate.metadata["live_structural_evidence_status"] = "PROVIDER_PACKET_BOUND_TO_CANDIDATE"
+
+                assessment = live_m2m3_adapter.assess(
+                    context,
+                    candidate_identity=candidate.metadata.get(
+                        "live_structural_identity"
+                    ),
+                    structural_receipt=candidate.metadata.get(
+                        "structural_validation_receipt"
+                    ),
+                    structural_features=candidate.metadata.get(
+                        "structural_features"
+                    ),
+                )
+                attach_assessment(candidate, assessment)
+                if live_assessment_ledger is not None:
+                    live_assessment_ledger.add(assessment)
+
+        # Preserve the exact legacy metadata shape when the experimental
+        # mutation-specific policy is disabled.
+        if mutation_specific_active:
+            candidate.metadata["mutation_specific_ale_policy_active"] = True
+            candidate.metadata["mutation_specific_ale_proposal"] = proposal_decision
+
         candidate.metadata['initial_pool_injected'] = (
             initial_sequences is not None
         )
@@ -692,7 +992,7 @@ def generate_candidates(
         candidate.metadata['proposal_operator_used'] = (
             'shared_initial_pool'
             if initial_sequences is not None
-            else mode
+            else ('mutation_specific_ale' if mutation_specific_active else mode)
         )
 
         changed_positions = mutation_positions(seed_sequence, sequence)
@@ -706,6 +1006,8 @@ def generate_candidates(
             event_budget = 0
         elif mode in PAIRWISE_MODES:
             event_budget = len(changed_positions)
+        elif mutation_specific_active:
+            event_budget = 1
         elif mode in CONTROLLED_MODES:
             event_budget = controlled_budget
         else:
@@ -720,7 +1022,7 @@ def generate_candidates(
         candidate.metadata["mutation_event_count"] = (
             0 if initial_sequences is not None else (
                 len(changed_positions)
-                if mode == "legacy" or mode in PAIRWISE_MODES
+                if mutation_specific_active or mode == "legacy" or mode in PAIRWISE_MODES
                 else event_budget
             )
         )
@@ -806,4 +1108,4 @@ def generate_candidates(
         0 if initial_sequences is not None else controlled_budget,
     )
 
-    return candidates 
+    return candidates

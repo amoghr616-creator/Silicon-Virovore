@@ -935,3 +935,23 @@ def test_exploratory_override_is_explicit_and_remains_unvalidated(tmp_path, monk
     assert report["exploratory_override_used"] is True
     assert report["external_validation_allows_selection"] is False
     assert report["selection_validation_status"] == "EXPLORATORY_NOT_VALIDATED"
+
+        # Verify that the governance state survives serialization to disk.
+    import json
+
+    with open(report["report_path"], encoding="utf-8") as handle:
+        saved_report = json.load(handle)
+
+    assert saved_report["external_validation_gate"]["status"] == (
+        "external_transfer_gate_failed"
+    )
+    assert saved_report["external_validation_gate"]["allow_target_selection"] is False
+
+    assert saved_report["external_validation_allows_selection"] is False
+    assert saved_report["exploratory_override_used"] is True
+    assert saved_report["selection_validation_status"] == (
+        "EXPLORATORY_NOT_VALIDATED"
+    )
+
+    # This records the actual outcome separately from validation status.
+    assert saved_report["pareto_reordered_candidates"] is True

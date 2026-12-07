@@ -1,0 +1,41 @@
+{
+  "patch_id": "target_spec_v2_chain_residue_audit",
+  "version": "2.0.0",
+  "purpose": "Add chain-specific residue crosswalks and per-residue heavy-atom completeness validation while preserving TargetSpec v1 compatibility.",
+  "base": [
+    "target_spec_v1_patch.zip",
+    "target_structural_ingestion_v1_patch.zip"
+  ],
+  "changed_files": [
+    "src/target_spec.py",
+    "src/target_structural_ingestion.py",
+    "tests/test_target_structural_ingestion.py"
+  ],
+  "added_files": [
+    "tests/test_target_spec_v2_chain_mapping.py",
+    "tests/test_target_chain_atom_audit_v2.py",
+    "README_TARGET_SPEC_V2.md"
+  ],
+  "capabilities": [
+    "Per-target-chain sequence-to-polymer and sequence-to-author residue mappings",
+    "Preserves unknown author numbering as null; never substitutes pdb_seq_num",
+    "mmCIF per-chain mapping derivation for exact sequence matches",
+    "Per-residue COMPLETE, PARTIAL, UNOBSERVED, and AMBIGUOUS coordinate status",
+    "Reports observed and missing standard heavy-atom names",
+    "PDB audits for explicitly crosswalked residues",
+    "Ambiguous chain resolution requires an explicit chain identifier",
+    "M3 abstains when the mutation-site residue has incomplete heavy-atom coverage"
+  ],
+  "validation": {
+    "python_compile": "passed",
+    "target_spec_tests": 62,
+    "target_spec_test_result": "62 passed",
+    "full_project_suite": "not run in the patch-generation workspace; the complete project repository is not present there"
+  },
+  "important_limitations": [
+    "One target_sequence is still shared by all target_chains; heteromeric target subunits with different sequences require a future per-subunit schema.",
+    "Automatic mmCIF mapping requires an exact full-chain sequence match.",
+    "Coordinate completeness does not validate geometry, rotamers, B-factors, or biological relevance.",
+    "A target-only structure does not become peptide-interface evidence."
+  ]
+}

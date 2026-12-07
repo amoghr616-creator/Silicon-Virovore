@@ -1,0 +1,35 @@
+{
+  "artifact": "TargetSpec to structural ingestion and Stage 1 bridge",
+  "version": "1.0.0",
+  "new_files": [
+    {
+      "path": "src/target_structural_ingestion.py",
+      "sha256": "7a4125a46ce7a8328cc62b68fcc87bf7e41cab1be9bb7fe9d17e7626fc6c4f5e",
+      "bytes": 25673
+    },
+    {
+      "path": "tests/test_target_structural_ingestion.py",
+      "sha256": "fd92f8a982dd3c6ed66425c562ed560e01bda0391a76f9f62f227ae4a9f7a92e",
+      "bytes": 9794
+    },
+    {
+      "path": "README_TARGET_STRUCTURAL_INGESTION_V1.md",
+      "sha256": "c3091f7fac25d1a5fa96f2d4becef4ad6c2ef8cf9537447d7e445e5ed0a75842",
+      "bytes": 6311
+    }
+  ],
+  "requires_existing_files": [
+    "src/target_spec.py",
+    "src/p4_integrated_gate.py",
+    "prototype4/extract_p6_structural_features_v3.py"
+  ],
+  "focused_tests": {
+    "new_structural_ingestion_tests": 14,
+    "existing_target_spec_tests_executed_in_build_environment": 32,
+    "combined_tests_passed": 46
+  },
+  "frozen_benchmarks_modified": false,
+  "m2_m3_model_definitions_modified": false,
+  "stage1_gate_modified": false,
+  "p6_extractor_modified": false
+}

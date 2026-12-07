@@ -1,0 +1,13 @@
+{
+  "patch_id": "targetspec_v3_1a3n_import_path_hotfix_v1",
+  "purpose": "Fix script execution import path for the TargetSpec v3 real-structure validation CLI",
+  "files": [
+    "scripts/validate_targetspec_v3_1a3n.py",
+    "tests/test_targetspec_v3_1a3n_harness.py",
+    "README_TARGETSPEC_V3_1A3N_IMPORT_PATH_HOTFIX.md",
+    "TARGETSPEC_V3_1A3N_IMPORT_PATH_HOTFIX_MANIFEST.json"
+  ],
+  "preserves": "TargetSpec schemas, structure interpretation, chain partition, Stage 1 receipt logic, and M3 gating",
+  "verification": "CLI help subprocess test from a non-repository working directory plus existing harness tests",
+  "note": "This hotfix does not itself execute the real 1A3N download or structural validation."
+}

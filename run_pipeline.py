@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import inspect
 from html import parser
 import json
 import logging
@@ -50,6 +51,15 @@ from src.models import (
     Candidate,
     candidate_has_valid_structure,
     mark_structure_unavailable,
+)
+from src.mutation_context import (
+    MutationContextLedger,
+    build_root_context,
+    deterministic_root_candidate_id,
+)
+from src.p4_live_m2m3_adapter import (
+    LiveAssessmentLedger,
+    LiveM2M3Adapter,
 )
 from src.plots import PlotGenerator
 from src.population_runner import (
@@ -805,7 +815,12 @@ def _load_initial_pool_fasta(
     return sequences, digest
 
 
-def run_pipeline(settings: PipelineSettings | None = None):
+def run_pipeline(
+    settings: PipelineSettings | None = None,
+    *,
+    mutation_specific_proposal_assessments=None,
+    mutation_specific_assessment_provider=None,
+):
     settings = settings or PipelineSettings()
 
     # Explicit seed = deterministic/reproducible run.
@@ -958,6 +973,30 @@ def run_pipeline(settings: PipelineSettings | None = None):
     )
     # Prevent learned state from leaking across independent experiments.
     ARISE_ENGINE.reset()
+    mutation_context_ledger = None
+    mutation_context_parent_id = None
+    live_m2m3_adapter = None
+    live_assessment_ledger = None
+    context_enabled = (
+        settings.enable_mutation_context
+        or settings.enable_live_m2m3_shadow
+        or settings.mutation_specific_ale_policy
+    )
+    if settings.enable_live_m2m3_shadow:
+        live_m2m3_adapter = LiveM2M3Adapter(fit_id=settings.run_id)
+        live_assessment_ledger = LiveAssessmentLedger()
+    if context_enabled:
+        mutation_context_ledger = MutationContextLedger()
+        mutation_context_parent_id = deterministic_root_candidate_id(
+            settings.run_id,
+            settings.seed_sequence,
+        )
+        mutation_context_ledger.add(build_root_context(
+            candidate_id=mutation_context_parent_id,
+            run_id=settings.run_id,
+            generation=0,
+            sequence=settings.seed_sequence,
+        ))
     final_signal = [0.0] * len(seed_sequence)
     parent_sequence = seed_sequence
 
@@ -1050,6 +1089,14 @@ def run_pipeline(settings: PipelineSettings | None = None):
                 )
             ),
             total_generations=settings.generations,
+            enable_mutation_context=context_enabled,
+            parent_candidate_id=mutation_context_parent_id,
+            mutation_context_ledger=mutation_context_ledger,
+            live_m2m3_adapter=live_m2m3_adapter,
+            live_assessment_ledger=live_assessment_ledger,
+            mutation_specific_ale_policy=settings.mutation_specific_ale_policy,
+            mutation_specific_proposal_assessments=mutation_specific_proposal_assessments,
+            mutation_specific_assessment_provider=mutation_specific_assessment_provider,
         )
 
         if not candidates:
@@ -1305,7 +1352,8 @@ def run_pipeline(settings: PipelineSettings | None = None):
                 evaluation_start + offset
             )
             candidate.metadata["candidate_id"] = (
-                f"{settings.run_id or 'run'}:"
+                candidate.metadata.get("candidate_id")
+                or f"{settings.run_id or 'run'}:"
                 f"g{generation}:c{offset + 1}"
             )
 
@@ -1697,6 +1745,16 @@ def run_pipeline(settings: PipelineSettings | None = None):
             if settings.mutation_guidance_mode == "uniform_random_reset"
             else current_best.sequence
         )
+        if context_enabled:
+            if settings.mutation_guidance_mode == "uniform_random_reset":
+                mutation_context_parent_id = deterministic_root_candidate_id(
+                    settings.run_id,
+                    settings.seed_sequence,
+                )
+            else:
+                mutation_context_parent_id = current_best.metadata.get(
+                    "candidate_id"
+                )
         candidate_history.extend(
             _candidate_history_record(candidate)
             for candidate in ranked
@@ -1812,6 +1870,9 @@ def run_pipeline(settings: PipelineSettings | None = None):
             "ale_enabled": bool(settings.ale_enabled),
             "hotspot_enabled": bool(settings.hotspot_enabled),
             "mutation_guidance_mode": settings.mutation_guidance_mode,
+            "enable_mutation_context": settings.enable_mutation_context,
+            "enable_live_m2m3_shadow": settings.enable_live_m2m3_shadow,
+            "mutation_specific_ale_policy": settings.mutation_specific_ale_policy,
             "hotspot_model": hotspot_model,
             "guided_candidate_count": sum(
                 bool(candidate.metadata.get("hotspot_guided"))
@@ -2170,6 +2231,48 @@ def run_pipeline(settings: PipelineSettings | None = None):
     _write_audit(audit, output_directory)
     _write_json(candidate_history, output_directory / "candidate_history.json")
 
+    if mutation_context_ledger is not None:
+        from src.config import ROOT as _ProjectRoot
+        context_output = (
+            _ProjectRoot
+            / "prototype4"
+            / "results"
+            / "phase6"
+            / "grand_protocol_v1"
+            / "live_mutation_context_v1"
+            / settings.run_id
+        )
+        mutation_context_ledger.write_artifacts(
+            context_output,
+            source_hashes={
+                "candidate_generation_source": hashlib.sha256(
+                    Path(__file__).read_bytes()
+                ).hexdigest(),
+                "population_runner_source": hashlib.sha256(
+                    Path(inspect.getfile(generate_candidates)).read_bytes()
+                ).hexdigest(),
+            },
+        )
+
+    if live_assessment_ledger is not None:
+        from src.config import ROOT as _ProjectRoot
+        shadow_output = (
+            _ProjectRoot
+            / "prototype4"
+            / "results"
+            / "phase6"
+            / "grand_protocol_v1"
+            / "live_arise_v2_shadow_v1"
+            / settings.run_id
+        )
+        live_assessment_ledger.write_artifacts(
+            shadow_output,
+            context_summary=mutation_context_ledger.summary()
+            if mutation_context_ledger is not None else {},
+            runtime_seconds=runtime,
+            random_seeds=[settings.random_seed],
+        )
+
     if settings.generate_plots:
         try:
             PlotGenerator(output_directory).generate_all(
@@ -2369,6 +2472,28 @@ def parse_settings(argv: list[str] | None = None) -> PipelineSettings:
         ),
     )
     parser.add_argument(
+        "--enable-mutation-context",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Enable provenance-only mutation-context records.",
+    )
+    parser.add_argument(
+        "--enable-live-m2m3-shadow",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Enable frozen P6.2 M2/M3 inference in telemetry-only shadow mode.",
+    )
+    parser.add_argument(
+        "--mutation-specific-ale-policy",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help=(
+            "Enable experimental exact-substitution ALE proposal sampling. "
+            "Requires precomputed, matching, Stage 1-verified M3 proposal assessments; "
+            "otherwise proposals use a uniform neutral fallback."
+        ),
+    )
+    parser.add_argument(
         "--enable-vina-tier2",
         action=argparse.BooleanOptionalAction,
         default=None,
@@ -2454,6 +2579,12 @@ def parse_settings(argv: list[str] | None = None) -> PipelineSettings:
         values["arise_memory_use_history"] = args.arise_memory_use_history
     if args.enable_vina_tier2 is not None:
         values["enable_vina_tier2"] = args.enable_vina_tier2
+    if args.enable_mutation_context is not None:
+        values["enable_mutation_context"] = args.enable_mutation_context
+    if args.enable_live_m2m3_shadow is not None:
+        values["enable_live_m2m3_shadow"] = args.enable_live_m2m3_shadow
+    if args.mutation_specific_ale_policy is not None:
+        values["mutation_specific_ale_policy"] = args.mutation_specific_ale_policy
     if args.p4_target_optimization is not None:
         values["p4_target_optimization_enabled"] = args.p4_target_optimization
     if args.p4_exploratory_target_optimization:

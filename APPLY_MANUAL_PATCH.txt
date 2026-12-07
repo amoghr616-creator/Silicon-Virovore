@@ -1,0 +1,9 @@
+This patch is based on the uploaded live_gap_source.zip snapshot.
+
+From your repository root on macOS, first make a backup or commit your current work. Then extract this ZIP into the repo root (preserving paths):
+
+  unzip -o ~/Downloads/live_gap_manual_patch_v1.zip -d "$HOME/Desktop/Silicon-Virovore"
+
+The archive contains only the modified/new source and test files listed in the audit report, plus new audit artifacts. It does not overwrite population_runner.py, run_pipeline.py, config.py, the Stage 1 gate, P6.2 trainer, or frozen Stage 1-4 results.
+
+After extraction, run the focused tests and then your normal .venv integration suites. The full existing integration tests were not runnable from the uploaded bundle because c.bridge, src.epistasis_entropy, src.ale_policy, src.mutation_credit, and the 1BJ1 structure file were not included.

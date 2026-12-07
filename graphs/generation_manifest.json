@@ -1,0 +1,34 @@
+{
+  "generator": "Python / Matplotlib",
+  "matplotlib_version": "3.11.1",
+  "dpi": 400,
+  "font_family_requested": "Arial (fallback Helvetica, Liberation Sans, DejaVu Sans)",
+  "outputs": [
+    "Fig4_Prototype1_Median_Top5_DeltaG_PYTHON.png",
+    "Fig5_Prototype2_Adaptive_Baseline_Fitness_PYTHON.png",
+    "Fig6_Prototype3_PPIKB_Correlation_CI_PYTHON.png",
+    "Fig7_P1_P4_Matched_Native_Fitness_PYTHON.png",
+    "Python_Generated_Graphs_Contact_Sheet.png",
+    "digitized_values_used.csv"
+  ],
+  "data_provenance": {
+    "Fig4": "Approximate values digitized from the supplied poster raster.",
+    "Fig5": "Approximate scatter-marker coordinates digitized from the supplied poster raster.",
+    "Fig6": "Approximate estimate and confidence-interval endpoints digitized from the supplied poster raster.",
+    "Fig7": "Values transcribed from the six numeric labels printed on the supplied poster."
+  },
+  "warning": "These are Python-generated redraws. They do not prove the original poster graphs were originally authored in Python. Replace digitized values with raw source data for exact research plots.",
+  "font_resolution": {
+    "requested": "Arial-like sans serif",
+    "resolved_file": "/System/Library/Fonts/Supplemental/Arial.ttf",
+    "note": "The PDF chart panels are raster artwork, so the original font metadata is not embedded."
+  },
+  "sha256": {
+    "Fig4_Prototype1_Median_Top5_DeltaG_PYTHON.png": "31bf339c441ad313f009752b47f63fbdd2b618b27b864b4bd96eebf4e182ac7c",
+    "Fig5_Prototype2_Adaptive_Baseline_Fitness_PYTHON.png": "cb3d109fc0f1c85442b3cb8857a9dcf5e352ba801d42797d2801b300d3552646",
+    "Fig6_Prototype3_PPIKB_Correlation_CI_PYTHON.png": "3e49ba8025d8fdd62abbf3833bfcff8afc438b702a847db30a55b7841ba0ce93",
+    "Fig7_P1_P4_Matched_Native_Fitness_PYTHON.png": "c027850c86a6799ed9d65a5580e5b53be8a3d722c40f2d81c737c2d22584a14c",
+    "Python_Generated_Graphs_Contact_Sheet.png": "26ac8bd27efc4c05f0006c96f8dada5fe9428660ddb36ab0b46d0f81e86ad6d3",
+    "digitized_values_used.csv": "b198f7fb9381566b6d04d9221576fc644bebdb2e92a61d04047225699a2a828f"
+  }
+}

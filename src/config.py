@@ -358,6 +358,16 @@ class PipelineSettings:
 
     mutation_guidance_mode: str = MUTATION_GUIDANCE_MODE
 
+    # Provenance-only milestone.  It never changes candidate generation,
+    # scoring, ARISE, or ALE behavior unless explicitly enabled.
+    enable_mutation_context: bool = False
+
+    # Frozen P6.2 M2/M3 inference is shadow-only and never affects fitness.
+    enable_live_m2m3_shadow: bool = False
+
+    # Experimental exact-substitution ALE proposal policy; positional ALE remains the default.
+    mutation_specific_ale_policy: bool = False
+
     preserve_best: bool = PRESERVE_BEST
 
     score_threshold: float | None = SCORE_THRESHOLD
@@ -451,6 +461,9 @@ def validate_configuration(settings: PipelineSettings | None = None) -> None:
         MUTATION_GUIDANCE_MODE,
     )
     score_threshold = getattr(settings, "score_threshold", SCORE_THRESHOLD)
+    mutation_specific_ale_policy = getattr(settings, "mutation_specific_ale_policy", False)
+    if not isinstance(mutation_specific_ale_policy, bool):
+        raise ValueError("mutation_specific_ale_policy must be a boolean.")
 
     if population_size <= 0:
         raise ValueError("population_size must be greater than zero.")

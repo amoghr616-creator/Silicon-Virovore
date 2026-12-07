@@ -1,0 +1,36 @@
+{
+  "patch_name": "TargetSpec v3 heteromeric target support",
+  "patch_version": "3.0.0",
+  "base_compatibility": "TargetSpec v1 and v2",
+  "schema_version": 3,
+  "files": [
+    "src/target_spec.py",
+    "src/target_structural_ingestion.py",
+    "tests/test_target_spec_v3_heteromer.py",
+    "tests/test_target_structural_ingestion_v3_heteromer.py",
+    "README_TARGET_SPEC_V3.md",
+    "TARGET_SPEC_V3_MANIFEST.json",
+    "PATCH_SHA256.txt"
+  ],
+  "capabilities": [
+    "Distinct sequence per target subunit",
+    "Multiple identical author-chain copies per subunit",
+    "Deterministic per-subunit sequence SHA-256",
+    "Per-chain residue crosswalk validation against its own subunit sequence",
+    "mmCIF chain-by-chain sequence reconciliation and atom-completeness audit",
+    "Subunit-keyed binding regions",
+    "Chain-explicit heteromer mutation resolution",
+    "Stage 1 receipt verification against selected subunit identity",
+    "v1/v2 dictionary and constructor compatibility"
+  ],
+  "focused_test_result": {
+    "passed": 87,
+    "failed": 0
+  },
+  "full_suite": {
+    "previous_user_reported_baseline": 507,
+    "new_tests_added": 25,
+    "expected_total_if_repository_unchanged": 532,
+    "verified_in_this_build": false
+  }
+}

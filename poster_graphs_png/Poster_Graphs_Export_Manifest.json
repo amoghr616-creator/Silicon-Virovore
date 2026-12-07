@@ -1,0 +1,103 @@
+{
+  "source_pdf": "/Users/centurion616/Desktop/Silicon-Virovore/Ramesh, Amogh Poster 2026-2.pdf",
+  "source_pdf_sha256": "4889da0dc920708febf7784a089bdc6ec7b0fc8fc0c9e070239d3635e9e70c89",
+  "source_page": 1,
+  "render_dpi": 400,
+  "method": "Render original PDF page and crop original chart panels; no redraw or data alteration.",
+  "style_preservation": [
+    "Original embedded PDF fonts and sizes",
+    "Original text, labels, annotations, gridlines, tick marks and point/bar styling",
+    "Original chart backgrounds and light-cyan panel borders"
+  ],
+  "outputs": [
+    {
+      "file": "Fig4_Prototype1_Median_Top5_DeltaG.png",
+      "caption": "Figure 4 - Prototype 1: Median Top-5 Delta G",
+      "crop_pixels_at_250dpi": [
+        1942,
+        2512,
+        3113,
+        3254
+      ],
+      "crop_pixels_at_requested_dpi": [
+        3107,
+        4019,
+        4981,
+        5206
+      ],
+      "image_size_px": [
+        1874,
+        1187
+      ],
+      "dpi": 400,
+      "sha256": "b3905f2f2870c1213df34632eae300efafced7f2e0a7a568d1bdfe7c148c140f"
+    },
+    {
+      "file": "Fig5_Prototype2_Adaptive_Baseline_Fitness.png",
+      "caption": "Figure 5 - Prototype 2: Adaptive and Baseline Best Fitness",
+      "crop_pixels_at_250dpi": [
+        3102,
+        2512,
+        4225,
+        3254
+      ],
+      "crop_pixels_at_requested_dpi": [
+        4963,
+        4019,
+        6760,
+        5206
+      ],
+      "image_size_px": [
+        1797,
+        1187
+      ],
+      "dpi": 400,
+      "sha256": "b67f456ef8f7922f508347a1aa8d479c6c3561809b3aff14afc075646fc8b2d4"
+    },
+    {
+      "file": "Fig6_Prototype3_PPIKB_Correlation_CI.png",
+      "caption": "Figure 6 - Prototype 3: PPIKB Score vs Measured pKd",
+      "crop_pixels_at_250dpi": [
+        1942,
+        3234,
+        3113,
+        3930
+      ],
+      "crop_pixels_at_requested_dpi": [
+        3107,
+        5174,
+        4981,
+        6288
+      ],
+      "image_size_px": [
+        1874,
+        1114
+      ],
+      "dpi": 400,
+      "sha256": "3c1dc4d40e2d09067c79c6f6d1dba8ebd6fb43c8fb47241992b319880427754a"
+    },
+    {
+      "file": "Fig7_P1_P4_Matched_Native_Fitness.png",
+      "caption": "Figure 7 - P1-P4 Matched Comparisons: Mean Paired Change in Native Fitness",
+      "crop_pixels_at_250dpi": [
+        1942,
+        3936,
+        3763,
+        4942
+      ],
+      "crop_pixels_at_requested_dpi": [
+        3107,
+        6298,
+        6021,
+        7907
+      ],
+      "image_size_px": [
+        2914,
+        1609
+      ],
+      "dpi": 400,
+      "sha256": "1350335a7d5126ba8307ed446918a7f0d0bfa4af827aa5dcaa73c83eb220b413"
+    }
+  ],
+  "note": "These PNGs are exact visual exports, not editable chart objects. The PDF does not provide the full underlying chart data needed to rebuild every plotted point exactly."
+}

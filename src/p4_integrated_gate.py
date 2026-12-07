@@ -10,10 +10,12 @@ scores are generated. Missing evidence causes abstention.
 from __future__ import annotations
 
 import hashlib
+import importlib
 import json
 import math
 import re
 from collections import defaultdict
+from pathlib import Path
 from typing import Any
 
 
@@ -41,6 +43,382 @@ EPISTASIS_KEYS = (
     "delta_epsilon_pred",
     "epistasis_prediction",
 )
+
+STRUCTURAL_RECEIPT_SCHEMA_VERSION = "structural-validation-receipt-v1"
+
+REQUIRED_BACKBONE_ATOMS = frozenset({"N", "CA", "C", "O"})
+STRUCTURAL_RECEIPT_FIELDS = frozenset({
+    "raw_id",
+    "pdb_id",
+    "source_structure_path",
+    "source_structure_sha256",
+    "target_chains",
+    "partner_chains",
+    "canonical_split",
+    "chain_disjointness_verified",
+    "all_declared_chains_exist",
+    "author_chain",
+    "author_residue_number",
+    "author_insertion_code",
+    "wt_aa",
+    "validator_version",
+    "validation_timestamp_utc",
+    "receipt_schema_version",
+    "receipt_sha256",
+})
+
+
+def _canonical_split(target_chains: list[str], partner_chains: list[str]) -> str:
+    return (
+        f"target:{','.join(target_chains)}"
+        f"|partner:{','.join(partner_chains)}"
+    )
+
+
+def _canonical_receipt_payload(receipt: dict) -> str:
+    payload = {
+        key: value
+        for key, value in receipt.items()
+        if key != "receipt_sha256"
+    }
+    return json.dumps(
+        payload,
+        ensure_ascii=False,
+        allow_nan=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+
+
+def structural_receipt_sha256(receipt: dict) -> str:
+    """Return the tamper-evident digest for a structural receipt."""
+    return hashlib.sha256(
+        _canonical_receipt_payload(receipt).encode("utf-8")
+    ).hexdigest()
+
+
+def make_structural_validation_receipt(
+    *,
+    raw_id: str,
+    pdb_id: str,
+    source_structure_path: str | Path,
+    source_structure_sha256: str,
+    target_chains: list[str],
+    partner_chains: list[str],
+    author_chain: str,
+    author_residue_number: int,
+    author_insertion_code: str,
+    wt_aa: str,
+    validator_version: str = "p6-structural-validator-v3",
+    validation_timestamp_utc: str = "",
+) -> dict:
+    """Build a canonical receipt; verification remains the gate's authority."""
+    target = [str(value) for value in target_chains]
+    partner = [str(value) for value in partner_chains]
+    receipt = {
+        "raw_id": str(raw_id),
+        "pdb_id": str(pdb_id).upper(),
+        "source_structure_path": str(Path(source_structure_path).resolve()),
+        "source_structure_sha256": str(source_structure_sha256).lower(),
+        "target_chains": target,
+        "partner_chains": partner,
+        "canonical_split": _canonical_split(target, partner),
+        "chain_disjointness_verified": True,
+        "all_declared_chains_exist": True,
+        "author_chain": str(author_chain),
+        "author_residue_number": int(author_residue_number),
+        "author_insertion_code": str(author_insertion_code),
+        "wt_aa": str(wt_aa).upper(),
+        "validator_version": str(validator_version),
+        "validation_timestamp_utc": str(validation_timestamp_utc),
+        "receipt_schema_version": STRUCTURAL_RECEIPT_SCHEMA_VERSION,
+    }
+    receipt["receipt_sha256"] = structural_receipt_sha256(receipt)
+    return receipt
+
+
+def _receipt_failure(code: str, reason: str, **extra: Any) -> dict:
+    return {"valid": False, "status": "FAIL", "error_code": code, "reason": reason, **extra}
+
+
+def _p6_structure_helpers():
+    return importlib.import_module(
+        "prototype4.extract_p6_structural_features_v3"
+    )
+
+
+def verify_structural_validation_receipt(
+    receipt: dict | None,
+    candidate: dict | None = None,
+) -> dict:
+    """Independently verify receipt bytes, structure, partition, and residue."""
+    if not isinstance(receipt, dict):
+        return _receipt_failure(
+            "STRUCTURAL_RECEIPT_MISSING",
+            "A structural validation receipt is required.",
+        )
+
+    missing = sorted(STRUCTURAL_RECEIPT_FIELDS - set(receipt))
+    unexpected = sorted(set(receipt) - STRUCTURAL_RECEIPT_FIELDS)
+    if missing:
+        return _receipt_failure(
+            "STRUCTURAL_RECEIPT_FIELDS_MISSING",
+            f"Missing receipt fields: {','.join(missing)}",
+        )
+    if unexpected:
+        return _receipt_failure(
+            "STRUCTURAL_RECEIPT_FIELDS_UNEXPECTED",
+            f"Unexpected receipt fields: {','.join(unexpected)}",
+        )
+    if receipt.get("receipt_schema_version") != STRUCTURAL_RECEIPT_SCHEMA_VERSION:
+        return _receipt_failure(
+            "STRUCTURAL_RECEIPT_SCHEMA_UNSUPPORTED",
+            "Receipt schema version is not supported.",
+        )
+    string_fields = (
+        "raw_id",
+        "pdb_id",
+        "source_structure_path",
+        "source_structure_sha256",
+        "author_chain",
+        "author_insertion_code",
+        "wt_aa",
+        "validator_version",
+        "validation_timestamp_utc",
+        "receipt_sha256",
+    )
+    malformed = [
+        field for field in string_fields
+        if not isinstance(receipt[field], str)
+        or (field != "author_insertion_code" and not receipt[field])
+    ]
+    if malformed:
+        return _receipt_failure(
+            "STRUCTURAL_RECEIPT_FIELD_MALFORMED",
+            f"Malformed receipt fields: {','.join(malformed)}",
+        )
+    if not re.fullmatch(r"[0-9a-fA-F]{64}", receipt["source_structure_sha256"]):
+        return _receipt_failure(
+            "STRUCTURAL_RECEIPT_SOURCE_HASH_INVALID",
+            "source_structure_sha256 is not a SHA-256 hexadecimal digest.",
+        )
+    if not re.fullmatch(r"[0-9a-fA-F]{64}", receipt["receipt_sha256"]):
+        return _receipt_failure(
+            "STRUCTURAL_RECEIPT_DIGEST_INVALID",
+            "receipt_sha256 is not a SHA-256 hexadecimal digest.",
+        )
+    if not isinstance(receipt["author_residue_number"], int) or isinstance(
+        receipt["author_residue_number"], bool
+    ):
+        return _receipt_failure(
+            "AUTHOR_RESIDUE_NUMBER_INVALID",
+            "Author residue number must be an integer.",
+        )
+
+    try:
+        recomputed = structural_receipt_sha256(receipt)
+    except (TypeError, ValueError, OverflowError) as exc:
+        return _receipt_failure(
+            "STRUCTURAL_RECEIPT_NONCANONICAL",
+            f"Receipt cannot be canonically serialized: {exc}",
+        )
+    if receipt.get("receipt_sha256") != recomputed:
+        return _receipt_failure(
+            "STRUCTURAL_RECEIPT_DIGEST_MISMATCH",
+            "Receipt digest does not match its canonical payload.",
+        )
+
+    target = receipt.get("target_chains")
+    partner = receipt.get("partner_chains")
+    if (
+        not isinstance(target, list)
+        or not isinstance(partner, list)
+        or not target
+        or not partner
+        or any(not isinstance(value, str) or not value for value in target + partner)
+    ):
+        return _receipt_failure(
+            "STRUCTURAL_PARTITION_INVALID",
+            "Target and partner chain groups must be nonempty string lists.",
+        )
+    if len(set(target)) != len(target) or len(set(partner)) != len(partner):
+        return _receipt_failure(
+            "STRUCTURAL_PARTITION_DUPLICATE_CHAIN",
+            "Duplicate chain identifiers are not permitted.",
+        )
+    if set(target) & set(partner):
+        return _receipt_failure(
+            "STRUCTURAL_PARTITION_OVERLAP",
+            "Target and partner chain groups overlap.",
+        )
+    if receipt.get("canonical_split") != _canonical_split(target, partner):
+        return _receipt_failure(
+            "STRUCTURAL_PARTITION_CANONICAL_SPLIT_MISMATCH",
+            "Canonical split does not match the declared chain groups.",
+        )
+    if receipt.get("chain_disjointness_verified") is not True:
+        return _receipt_failure(
+            "STRUCTURAL_PARTITION_DISJOINTNESS_UNVERIFIED",
+            "Receipt does not positively verify chain disjointness.",
+        )
+    if receipt.get("all_declared_chains_exist") is not True:
+        return _receipt_failure(
+            "STRUCTURAL_PARTITION_CHAIN_EXISTENCE_UNVERIFIED",
+            "Receipt does not positively verify declared chain existence.",
+        )
+
+    path = Path(str(receipt["source_structure_path"])).expanduser()
+    if not path.is_file():
+        return _receipt_failure(
+            "STRUCTURE_FILE_MISSING",
+            f"Source structure does not exist: {path}",
+        )
+    try:
+        actual_hash = hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError as exc:
+        return _receipt_failure(
+            "STRUCTURE_FILE_UNREADABLE",
+            f"Source structure cannot be read: {exc}",
+        )
+    if actual_hash != receipt["source_structure_sha256"]:
+        return _receipt_failure(
+            "STRUCTURE_HASH_MISMATCH",
+            "Source structure hash does not match the receipt.",
+        )
+
+    if candidate is not None:
+        expected_path = candidate.get(
+            "source_structure_path",
+            candidate.get("structure_file"),
+        )
+        if not expected_path:
+            return _receipt_failure(
+                "CANDIDATE_STRUCTURE_PATH_MISSING",
+                "Candidate does not identify the expected structure path.",
+            )
+        if Path(str(expected_path)).expanduser().resolve() != path.resolve():
+            return _receipt_failure(
+                "CANDIDATE_STRUCTURE_PATH_MISMATCH",
+                "Receipt structure path does not match the candidate.",
+            )
+
+        identity_fields = (
+            ("raw_id", candidate.get("raw_id"), receipt["raw_id"]),
+            ("pdb_id", str(candidate.get("pdb_id", "")).upper(), receipt["pdb_id"]),
+            ("author_chain", candidate.get("author_chain"), receipt["author_chain"]),
+            (
+                "author_residue_number",
+                candidate.get("author_residue_number"),
+                receipt["author_residue_number"],
+            ),
+            (
+                "author_insertion_code",
+                str(candidate.get("author_insertion_code", "")),
+                receipt["author_insertion_code"],
+            ),
+            (
+                "wt_aa",
+                str(candidate.get("wt_aa", candidate.get("wt", ""))).upper(),
+                receipt["wt_aa"],
+            ),
+        )
+        for field, actual, expected in identity_fields:
+            if field == "author_residue_number":
+                try:
+                    actual = int(actual)
+                except (TypeError, ValueError):
+                    pass
+            if actual != expected:
+                return _receipt_failure(
+                    "CANDIDATE_RECEIPT_IDENTITY_MISMATCH",
+                    f"Candidate field {field} does not match the receipt.",
+                )
+        for field in ("target_chains", "partner_chains"):
+            if field in candidate:
+                if list(candidate[field]) != list(receipt[field]):
+                    return _receipt_failure(
+                        "CANDIDATE_RECEIPT_PARTITION_MISMATCH",
+                        f"Candidate field {field} does not match the receipt.",
+                    )
+        for key in ("structure_sha256", "source_structure_sha256"):
+            if key in candidate and candidate[key] != receipt["source_structure_sha256"]:
+                return _receipt_failure(
+                    "CANDIDATE_STRUCTURE_HASH_MISMATCH",
+                    f"Candidate field {key} does not match the receipt.",
+                )
+
+    try:
+        p6 = _p6_structure_helpers()
+        _structure, model = p6.load_structure(path)
+    except Exception as exc:
+        return _receipt_failure(
+            "STRUCTURE_PARSE_FAILED",
+            f"Source structure could not be parsed: {type(exc).__name__}: {exc}",
+        )
+
+    declared = set(target + partner)
+    observed = set(model.child_dict)
+    if not declared.issubset(observed):
+        return _receipt_failure(
+            "DECLARED_CHAIN_MISSING",
+            f"Declared chains absent from structure: {sorted(declared - observed)}",
+        )
+    author_chain = receipt["author_chain"]
+    if (author_chain in target) == (author_chain in partner):
+        return _receipt_failure(
+            "MUTATION_CHAIN_NOT_EXACTLY_ONE_GROUP",
+            "Mutation-bearing chain is not in exactly one declared group.",
+        )
+    try:
+        residue = p6.get_residue_by_author_id(
+            model[author_chain],
+            {
+                "wt": receipt["wt_aa"],
+                "chain": author_chain,
+                "position": receipt["author_residue_number"],
+                "icode": receipt["author_insertion_code"] or " ",
+                "mut": "A",
+            },
+        )
+    except Exception as exc:
+        text = str(exc)
+        if text.startswith("WT_RESIDUE_MISMATCH"):
+            code = "WT_RESIDUE_MISMATCH"
+        elif text.startswith("MUTATION_POSITION_MISSING"):
+            code = "AUTHOR_RESIDUE_MISSING"
+        else:
+            code = "AUTHOR_RESIDUE_INVALID"
+        return _receipt_failure(code, text)
+
+    observed_atom_names = {
+        atom.get_name().strip().upper()
+        for atom in residue.get_atoms()
+    }
+
+    missing_backbone_atoms = sorted(
+        REQUIRED_BACKBONE_ATOMS - observed_atom_names
+    )
+
+    if missing_backbone_atoms:
+        return _receipt_failure(
+            "AUTHOR_RESIDUE_BACKBONE_ATOMS_MISSING",
+            (
+                "Mutation-bearing residue is missing required "
+                "backbone atoms: "
+                + ",".join(missing_backbone_atoms)
+            ),
+            missing_atoms=missing_backbone_atoms,
+            required_atoms=sorted(REQUIRED_BACKBONE_ATOMS),
+        )
+
+    return {
+        "valid": True,
+        "status": "PASS",
+        "error_code": None,
+        "reason": "Structure-bound receipt and author residue validated.",
+        "receipt_schema_version": receipt["receipt_schema_version"],
+        "source_structure_sha256": actual_hash,
+    }
 
 
 def canonical_sequence(record: dict) -> str | None:
@@ -116,12 +494,29 @@ def index_evidence(rows: list[dict]) -> dict[str, dict]:
     return indexed
 
 
-def assess_target(record: dict | None) -> dict:
+def assess_target(record: dict | None, candidate: dict | None = None) -> dict:
     if not record:
         return {"valid": False, "reason": "No candidate-matched target evidence"}
 
     if record.get("__duplicate_evidence__"):
         return {"valid": False, "reason": "Ambiguous duplicate target records"}
+
+    receipt = record.get("structural_validation_receipt")
+    if receipt is None:
+        receipt = record.get("structural_receipt")
+    receipt_required = bool((candidate or {}).get("require_structural_receipt"))
+    if receipt is not None or receipt_required:
+        receipt_result = verify_structural_validation_receipt(receipt, candidate)
+        if not receipt_result["valid"]:
+            return {
+                "valid": False,
+                "reason": receipt_result["reason"],
+                "error_code": receipt_result["error_code"],
+                "evidence_type": "target_specific_structural_geometry",
+                "receipt_status": receipt_result["status"],
+                "receipt": receipt_result,
+                "affinity_inferred": False,
+            }
 
     def residue_numbers(value: Any) -> set[str]:
         text = str(value)
@@ -160,6 +555,7 @@ def assess_target(record: dict | None) -> dict:
             and pdb == "9SYA"
             and geometry is not None
             and not missing
+            and native.get("target_chain_assignment_valid") is not False
         )
 
         reasons = []
@@ -173,6 +569,8 @@ def assess_target(record: dict | None) -> dict:
             reasons.append(
                 "Missing Arg203/Arg205 geometry: " + ",".join(missing)
             )
+        if native.get("target_chain_assignment_valid") is False:
+            reasons.append("Target chain assignment failed validation")
 
         return {
             "valid": valid,
@@ -185,6 +583,7 @@ def assess_target(record: dict | None) -> dict:
             "evidence_type": "target_specific_structural_geometry",
             "hotspots_verified": sorted(required - set(missing)),
             "affinity_inferred": False,
+            "receipt_status": "PASS" if receipt is not None else "NOT_REQUIRED",
         }
 
     # Original evidence schema retained for backward compatibility.
@@ -229,6 +628,7 @@ def assess_target(record: dict | None) -> dict:
         "strongest_anchor_delta_g": anchor,
         "hotspots_verified": sorted(required - set(missing)),
         "affinity_inferred": False,
+        "receipt_status": "PASS" if receipt is not None else "NOT_REQUIRED",
     }
 
 
@@ -348,7 +748,7 @@ def adjudicate_candidate(
 
     digest = sequence_hash(sequence)
 
-    target = assess_target(target_index.get(digest))
+    target = assess_target(target_index.get(digest), candidate)
     reliability = assess_reliability(reliability_index.get(digest))
     epistasis = assess_epistasis(epistasis_index.get(digest))
 
@@ -422,21 +822,53 @@ def adjudicate_candidate_objects(candidates: list[Any]) -> list[dict]:
         candidate_id = getattr(candidate, "metadata", {}).get(
             "candidate_id", "unknown"
         )
-        candidate_rows.append({
+        metadata = getattr(candidate, "metadata", {})
+        candidate_row = {
             "sequence": sequence,
             "candidate_id": candidate_id,
-        })
+        }
+        if isinstance(metadata, dict):
+            for key in (
+                "require_structural_receipt",
+                "raw_id",
+                "pdb_id",
+                "source_structure_path",
+                "structure_file",
+                "source_structure_sha256",
+                "structure_sha256",
+                "author_chain",
+                "author_residue_number",
+                "author_insertion_code",
+                "wt_aa",
+                "wt",
+                "target_chains",
+                "partner_chains",
+            ):
+                if key in metadata:
+                    candidate_row[key] = metadata[key]
+        candidate_rows.append(candidate_row)
 
-        metadata = getattr(candidate, "metadata", {})
         if not isinstance(metadata, dict) or not sequence:
             continue
 
         target = metadata.get("p4_target_evidence")
         if isinstance(target, dict) and target:
+            target_record = {
+                "sequence": sequence,
+                "p4_target_evidence": target,
+            }
+            if "structural_validation_receipt" in target:
+                target_record["structural_validation_receipt"] = target[
+                    "structural_validation_receipt"
+                ]
+            if "structural_receipt" in target:
+                target_record["structural_receipt"] = target[
+                    "structural_receipt"
+                ]
             add_evidence(
                 target_by_sequence,
                 sequence,
-                {"sequence": sequence, "p4_target_evidence": target},
+                target_record,
             )
 
         reliability = metadata.get("p4_reliability")
